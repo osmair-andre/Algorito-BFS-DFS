@@ -1,0 +1,478 @@
+
+import os
+import random
+import dash
+from dash import html, dcc, Input, Output, State
+import dash_cytoscape as cyto
+import networkx as nx
+
+app = dash.Dash(__name__)
+
+G = nx.Graph()
+busca_ordem = []
+busca_index = 0
+cores_nos = {}
+no_origem_selecionado = None
+
+# ===== FUNÇÕES ===== #
+
+def bfs(G, inicio):
+    visitados = set()
+    fila = [inicio]
+    ordem = []
+
+    visitados.add(inicio)
+
+    while fila:
+        u = fila.pop(0)
+        ordem.append(u)
+
+        for v in G.neighbors(u):
+            if v not in visitados:
+                visitados.add(v)
+                fila.append(v)
+
+    return ordem
+
+def dfs(G, inicio):
+    visitados = set()
+    pilha = [inicio]
+    ordem = []
+
+    while pilha:
+        u = pilha.pop()
+        
+        if u not in visitados:
+            visitados.add(u)
+            ordem.append(u)
+            
+            vizinhos = list(G.neighbors(u))
+            for v in reversed(vizinhos):
+                if v not in visitados:
+                    pilha.append(v)
+
+    return ordem
+
+def gerar_cor():
+    return f"rgb({random.randint(0,255)}, {random.randint(0,255)}, {random.randint(0,255)})"
+
+def gerar_elementos(elementos_atuais=None):
+    if elementos_atuais is None:
+        elementos_atuais = []
+        
+    posicoes = {}
+    for el in elementos_atuais:
+        if 'position' in el and 'id' in el.get('data', {}):
+            posicoes[el['data']['id']] = el['position']
+
+    elementos = []
+
+    for node in G.nodes():
+        if node not in cores_nos:
+            cores_nos[node] = gerar_cor()
+
+        base_node_data = {
+            'id': str(node),
+            'label': str(node),
+            'color': cores_nos[node]
+        }
+
+        if node in busca_ordem[:busca_index]:
+            base_node_data['visited'] = "True"
+        else:
+            base_node_data['visited'] = "False"
+       
+        dict_no = {'data': base_node_data}
+        
+        if str(node) in posicoes:
+            dict_no['position'] = posicoes[str(node)]
+        elif 'pos' in G.nodes[node]:
+            dict_no['position'] = G.nodes[node]['pos']
+        else:
+            dict_no['position'] = {'x': random.randint(100, 500), 'y': random.randint(100, 500)}
+
+        elementos.append(dict_no)
+
+    for u, v, data in G.edges(data=True):
+        label = str(data.get("weight", "")) if "weight" in data else ""
+
+        classe = 'directed' if G.is_directed() else 'undirected'
+
+        elementos.append({
+            'data': {
+                'source': str(u),
+                'target': str(v),
+                'label': label
+            },
+            'classes': classe
+        })
+
+    return elementos
+
+def salvar_arquivo(nome, elementos_atuais):
+    with open(nome, "w") as f:
+        f.write(f"{G.number_of_nodes()} {G.number_of_edges()}\n")
+        
+        for u, v, data in G.edges(data=True):
+            peso = data.get("weight", 1)
+            f.write(f"{u} {v} {peso}\n")
+
+def carregar_arquivo(nome):
+    global G
+    G.clear()
+
+    try:
+        with open(nome, "r") as f:
+            primeira_linha = f.readline()
+            
+            if primeira_linha:
+
+                cabecalho = primeira_linha.split() 
+                if len(cabecalho) >= 1:
+                    qtd_vertices = int(cabecalho[0])
+                    G.add_nodes_from(range(1, qtd_vertices + 1))
+
+            for linha in f:
+                partes = linha.split()
+                
+                if not partes:
+                    continue
+                
+                if len(partes) >= 2:
+                    u = int(partes[0])
+                    v = int(partes[1])
+                    peso = int(partes[2]) if len(partes) >= 3 else 1
+                    
+                    G.add_edge(u, v, weight=peso)
+                    
+        return True
+    except Exception as e:
+        print(f"Erro ao ler o arquivo: {e}")
+        return False
+
+# ===== LAYOUT ===== #
+
+app.layout = html.Div([
+
+    html.Div([
+        html.H2("Visualizador de Grafos", style={'marginTop': '0'}),
+
+        html.Div([
+            dcc.Input(id='busca-start', type='number', placeholder='Início', style={'width': '60px'}),
+            html.Button("BFS", id='start-bfs'),
+            html.Button("DFS", id='start-dfs'),
+            html.Button("Próximo", id='next-busca'),
+            dcc.Interval(id='busca-interval', interval=250, n_intervals=0, disabled=True),
+        ], style={'marginBottom': '10px'}),
+
+        html.Div([
+            dcc.Input(id='edge-u', type='number', placeholder='Orig', style={'width': '50px'}),
+            dcc.Input(id='edge-v', type='number', placeholder='Dest', style={'width': '50px'}),
+            dcc.Input(id='peso', type='number', placeholder='Peso', style={'width': '50px'}),
+            html.Button("Add Aresta", id='add-edge'),
+        ], style={'marginBottom': '10px'}),
+
+        html.Div([
+            dcc.Input(id='num-vertices', type='number', placeholder='Qtd', style={'width': '60px'}),
+            html.Button("Criar Vértices (Árvore)", id='criar-vertices'),
+            html.Button("Apagar Tudo", id='clear-graph', style={'marginLeft': '5px'}),
+        ], style={'marginBottom': '10px'}),
+
+        html.Div([
+            dcc.Input(id='arquivo', placeholder='arquivo.txt', style={'width': '100px'}),
+            html.Button("Salvar", id='salvar'),
+            html.Button("Carregar", id='carregar'),
+        ], style={'marginBottom': '10px'}),
+
+        html.Div([
+            html.Button("Direcionado", id='dir'),
+            html.Button("Não Direcionado", id='undir'),
+        ], style={'marginBottom': '10px'}),
+
+        html.Div(id='info', style={'fontWeight': 'bold', 'marginTop': '15px'}),
+        
+    ], style={
+        'position': 'absolute',
+        'top': '20px',
+        'left': '20px',
+        'zIndex': '10', 
+        'backgroundColor': 'rgba(255, 255, 255, 0.9)',
+        'padding': '20px',
+        'borderRadius': '10px',
+        'boxShadow': '0 4px 8px rgba(0,0,0,0.2)',
+        'display': 'flex',
+        'flexDirection': 'column',
+        'maxWidth': '350px'
+    }),
+
+    html.Button(id='hidden-delete-btn', style={'display': 'none'}),
+    html.Div(id='dummy-div', style={'display': 'none'}),
+
+
+    cyto.Cytoscape(
+        id='grafo',
+        elements=[],
+        style={
+            'width': '100vw', 
+            'height': '100vh', 
+            'position': 'absolute', 
+            'top': '0', 
+            'left': '0', 
+            'zIndex': '1'
+        },
+        layout={'name': 'breadthfirst', 'directed': True, 'roots': '[id = "1"]'},
+        zoomingEnabled=True,
+        userZoomingEnabled=True,
+        panningEnabled=True,
+        userPanningEnabled=True,
+
+        stylesheet=[
+            {
+                'selector': 'node',
+                'style': {
+                    'label': 'data(label)',
+                    'background-color': 'data(color)',
+                    'text-valign': 'center',
+                    'text-halign': 'center',
+                    'color': 'white'         
+                }
+            },
+            {
+                'selector': '[visited = "True"]',
+                'style': {
+                    'background-color': 'black'
+                }
+            },
+            {
+                'selector': 'edge',
+                'style': {
+                    'label': 'data(label)',
+                    'curve-style': 'bezier',
+                    'text-margin-y': -20, 
+                    'edge-text-rotation': 'autorotate',
+                }
+            },
+            {
+                'selector': '.undirected',
+                'style': {
+                    'line-color': 'black',
+                    'width': 1
+                }
+            }, 
+            {
+                'selector': '.directed',
+                'style': {
+                    'target-arrow-shape': 'triangle',
+                    'target-arrow-color': 'black',
+                    'line-color': 'black',
+                    'width': 1
+                }
+            },
+            {
+                'selector': ':selected',
+                'style': {
+                    'border-width': 2,
+                    'border-color': 'red',
+                    'line-color': 'red',
+                    'target-arrow-color': 'red'
+                }
+            }
+        ]
+    )
+], 
+
+style={'margin': '0', 'padding': '0', 'overflow': 'hidden'})
+
+app.clientside_callback(
+    """
+    function(id) {
+        document.addEventListener('keydown', function(e) {
+            // Ignora se estiver digitando em um Input
+            if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') {
+                return;
+            }
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+                var btn = document.getElementById('hidden-delete-btn');
+                if(btn) btn.click();
+            }
+        });
+        return window.dash_clientside.no_update;
+    }
+    """,
+    Output('dummy-div', 'children'),
+    Input('grafo', 'id')
+)
+
+# ===== CALLBACKS ===== #
+
+@app.callback(
+    Output('grafo', 'elements'),
+    Output('info', 'children'),
+    Output('busca-interval', 'disabled'),
+
+    Input('add-edge', 'n_clicks'),
+    Input('salvar', 'n_clicks'),
+    Input('carregar', 'n_clicks'),
+    Input('dir', 'n_clicks'),
+    Input('undir', 'n_clicks'),
+    Input('criar-vertices', 'n_clicks'),
+    Input('start-bfs', 'n_clicks'),
+    Input('start-dfs', 'n_clicks'),
+    Input('next-busca', 'n_clicks'),
+    Input('busca-interval', 'n_intervals'),
+    Input('grafo', 'tapNodeData'),
+    Input('hidden-delete-btn', 'n_clicks'),
+    Input('clear-graph', 'n_clicks'),
+
+    State('edge-u', 'value'),
+    State('edge-v', 'value'),
+    State('peso', 'value'),
+    State('arquivo', 'value'),
+    State('num-vertices', 'value'),
+    State('busca-start', 'value'),
+    State('grafo', 'elements'),
+    State('grafo', 'selectedNodeData'),
+    State('grafo', 'selectedEdgeData'),
+)
+def atualizar(btn_add_edge, s, c, d, u, cv, start_bfs, start_dfs, next_busca, interval_tick, dados_no_clicado, btn_delete, btn_clear, u1, v1, peso, arquivo, num_vertices, busca_start, current_elements, nos_selecionados, arestas_selecionadas):    
+    
+    global G, busca_ordem, busca_index, no_origem_selecionado
+    ctx = dash.callback_context
+
+    if not ctx.triggered:
+        info = f"Vértices: {G.number_of_nodes()} | Arestas: {G.number_of_edges()} | Direcionado: {G.is_directed()}"
+        return gerar_elementos(current_elements), info, True
+
+    botao = ctx.triggered[0]['prop_id'].split('.')[0]
+
+    if botao == "hidden-delete-btn":
+        if nos_selecionados:
+            for n in nos_selecionados:
+                node_id = int(n['id'])
+                if node_id in G:
+                    G.remove_node(node_id)
+        
+        if arestas_selecionadas:
+            for e in arestas_selecionadas:
+                src = int(e['source'])
+                tgt = int(e['target'])
+                if G.has_edge(src, tgt):
+                    G.remove_edge(src, tgt)
+                elif not G.is_directed() and G.has_edge(tgt, src):
+                    G.remove_edge(tgt, src)
+                    
+        no_origem_selecionado = None
+
+    if botao == "add-node" and node is not None:
+        G.add_node(node)
+
+    elif botao == "start-bfs" and busca_start is not None:
+        busca_ordem = bfs(G, busca_start)
+        busca_index = 0
+        info = f"Vértices: {G.number_of_nodes()} | Arestas: {G.number_of_edges()} | Direcionado: {G.is_directed()}"
+        return gerar_elementos(current_elements), info, False 
+
+    elif botao == "start-dfs" and busca_start is not None:
+        busca_ordem = dfs(G, busca_start)
+        busca_index = 0
+        info = f"Vértices: {G.number_of_nodes()} | Arestas: {G.number_of_edges()} | Direcionado: {G.is_directed()}"
+        return gerar_elementos(current_elements), info, False 
+
+    elif botao == "next-busca":
+        if busca_index < len(busca_ordem):
+            busca_index += 1
+        else:
+            busca_ordem = []
+            busca_index = 0
+
+    elif botao == "busca-interval":
+        if busca_index < len(busca_ordem):
+            busca_index += 1
+            info = f"Vértices: {G.number_of_nodes()} | Arestas: {G.number_of_edges()} | Direcionado: {G.is_directed()}"
+            return gerar_elementos(current_elements), info, False
+        else:
+            busca_ordem = []
+            busca_index = 0
+            info = f"Vértices: {G.number_of_nodes()} | Arestas: {G.number_of_edges()} | Direcionado: {G.is_directed()}"
+            return gerar_elementos(current_elements), info, True
+            
+    elif botao == "clear-graph":
+        G.clear()
+        cores_nos.clear() 
+        busca_ordem.clear() 
+        busca_index = 0  
+        no_origem_selecionado = None
+
+    elif botao == "criar-vertices" and num_vertices:
+        G.clear()
+        cores_nos.clear() 
+
+        for i in range(1, num_vertices + 1):
+            G.add_node(i)
+            
+        for i in range(1, num_vertices + 1):
+            filho_esquerdo = 2 * i
+            filho_direito = 2 * i + 1
+            
+            if filho_esquerdo <= num_vertices:
+                G.add_edge(i, filho_esquerdo)
+                
+            if filho_direito <= num_vertices:
+                G.add_edge(i, filho_direito)
+
+    elif botao == "add-edge" and u1 is not None and v1 is not None:
+        if peso:
+            G.add_edge(u1, v1, weight=peso)
+        else:
+            G.add_edge(u1, v1)
+
+    elif botao == "salvar" and arquivo:
+        salvar_arquivo(arquivo, current_elements)
+        
+    elif botao == "carregar" and arquivo:
+        sucesso = carregar_arquivo(arquivo)
+        if sucesso:
+            current_elements = []
+
+    elif botao == "dir":
+        G = nx.DiGraph(G)
+
+    elif botao == "undir":
+        G = nx.Graph(G)
+    
+    elif botao == "grafo" and dados_no_clicado:
+        no_clicado = int(dados_no_clicado['id'])
+        
+        if no_origem_selecionado is None:
+            no_origem_selecionado = no_clicado
+            
+        else:
+            if no_origem_selecionado != no_clicado:
+                peso_aresta = peso if peso else 1
+                G.add_edge(no_origem_selecionado, no_clicado, weight=peso_aresta)
+                
+            else:
+                novo_id = max(G.nodes()) + 1 if G.nodes() else 1
+                G.add_node(novo_id)
+                G.add_edge(no_clicado, novo_id)
+                
+            no_origem_selecionado = None
+
+    elif botao == "clear-graph":
+        G.clear()
+        cores_nos.clear() 
+        bfs_ordem.clear() 
+        bfs_index = 0  
+        no_origem_selecionado = None
+
+    info = f"Vértices: {G.number_of_nodes()} | Arestas: {G.number_of_edges()} | Direcionado: {G.is_directed()}"
+
+    return gerar_elementos(current_elements), info, True
+
+
+# ===== RUN ===== #
+if __name__ == '__main__':
+    app.run(debug=True)
+
+
+
